@@ -1,11 +1,13 @@
 import { View, div } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, home, notify, props, readTextFile, theme, window } from "herdr";
+import { h_flex } from "gpui-base";
+import { appHome, checking, exec, home, notify, props, readTextFile, theme, window } from "herdr";
 import { loadApiKey } from "./credentials.js";
 import { getQuotaAlerts, parseQuota, quotaSeverity } from "./quota.js";
 
 const QUOTA_URL = "https://api.z.ai/api/monitor/usage/quota/limit";
 const REFRESH_MS = 60_000;
+const BAR_WIDTH = 46;
+const WINDOWS = { "5h": "5-hour", "7d": "Weekly" };
 
 async function readEnv(name) {
   const options = { timeout: 5000 };
@@ -37,28 +39,23 @@ function notifyQuota(limits) {
   }
 }
 
-function quotaBar(t, { period, remaining }, stale, compact = false) {
-  const severity = quotaSeverity(remaining);
+function quotaBar(t, period, remaining, message, refresh) {
+  const stale = Boolean(message);
+  const severity = remaining === undefined || stale ? 0 : quotaSeverity(remaining);
   const color = stale ? t.dim : [t.accent, t.ansi3, t.ansi1, t.ansi1][severity];
-  const labelColor = stale ? t.dim : severity ? color : t.foreground;
-  const width = compact ? 72 : 130;
-  const periodLabel = compact ? period : period === "5h" ? "5-hour" : "Weekly";
+  const value = remaining === undefined ? "—" : `${remaining}%`;
+  const detail = remaining === undefined ? "Quota unavailable" : `${value} left`;
+  const tooltip = `${WINDOWS[period]}: ${detail}. ${message || "Click to refresh."}`;
 
-  return v_flex().flex_none().w(width).gap(compact ? 2 : 6)
-    .child(h_flex().justify_between().items_center()
-      .child(div().text_size(compact ? 10.5 : 11).text_color(severity ? labelColor : t.muted)
-        .child(severity ? `! ${periodLabel}` : periodLabel))
-      .child(div().font_semibold().text_size(compact ? 10.5 : 16).text_color(labelColor).child(`${remaining}%`)))
-    .child(div().h(compact ? 4 : 6).rounded(3).bg(t.input).overflow_hidden()
-      .when(remaining > 0, track => track.child(div().h_full().w(width * remaining / 100).rounded(3).bg(color))));
-}
-
-function cardButton(t, id, label, symbol, action) {
-  return h_flex().id(id).size(24).items_center().justify_center().rounded(6)
-    .text_size(16).text_color(t.muted).cursor_pointer().tooltip(label)
-    .hover(style => style.bg(t.hover).text_color(t.foreground))
+  return h_flex().id(`quota-${period}`).relative().w(BAR_WIDTH).h(18).flex_none()
+    .justify_center().items_center().rounded(9).overflow_hidden()
+    .bg(t.foreground + "10").border_1().border_color(severity ? color + "80" : t.foreground + "22")
+    .cursor_pointer().tooltip(tooltip)
     .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
-    .on_click(action).child(symbol);
+    .on_click(refresh)
+    .when(remaining > 0, bar => bar.child(div().absolute().left(0).top(0).h_full()
+      .w((BAR_WIDTH - 2) * remaining / 100).rounded(8).bg(color + "72")))
+    .child(div().relative().text_size(10.5).font_semibold().text_color(stale ? t.muted : t.foreground).child(value));
 }
 
 export default class ZaiQuota extends View {
@@ -102,36 +99,18 @@ export default class ZaiQuota extends View {
     });
   }
 
-  renderCard(t, overlay) {
-    const stale = Boolean(this.message && this.limits.length);
-
-    return v_flex().w_full().p(14).gap(10)
-      .child(h_flex().items_center().gap(4)
-        .child(div().flex_1().text_size(13).font_semibold().text_color(t.foreground).child("Z.ai Quota"))
-        .child(cardButton(t, "quota-refresh", "Refresh quota", "↻", (_event, cx) => this.refresh(cx)))
-        .child(cardButton(t, "quota-close", "Close", "×", () => closeOverlay(overlay))))
-      .when(Boolean(this.limits.length), el => el.child(h_flex().gap(14)
-        .children(this.limits.map(limit => quotaBar(t, limit, stale)))))
-      .when(Boolean(this.message), el => el.child(div().text_size(11).text_color(t.muted)
-        .child(stale ? `${this.message}. Showing the last reading.` : this.message)));
-  }
-
-  renderInline(t) {
-    const hasQuota = this.limits.length > 0;
-    const stale = hasQuota && Boolean(this.message);
-    const label = hasQuota ? (stale ? "Z.ai*" : "Z.ai") : "Z.ai —";
-    const tooltip = stale ? `${this.message}. Showing the last reading.` : this.message || "Remaining Z.ai Coding Plan quota. Click to refresh.";
-
-    return h_flex().id("zai-quota").size_full().justify_end().items_center().px(12).gap(9)
-      .bg(t.chrome).border_t(1).border_color(t.border).cursor_pointer()
-      .tooltip(tooltip).on_click((_event, cx) => this.refresh(cx))
-      .child(div().flex_none().font_semibold().text_size(11).text_color(this.message ? t.dim : t.muted).child(label))
-      .children(this.limits.map(limit => quotaBar(t, limit, stale, true)));
-  }
-
   render() {
     const t = theme();
-    const overlay = props()?.overlay;
-    return overlay ? this.renderCard(t, overlay) : this.renderInline(t);
+    const floating = Boolean(props()?.overlay);
+    const message = this.message && this.limits.length ? `${this.message}. Showing the last reading.` : this.message;
+    const title = floating ? "Z.ai Quota. Drag to move." : "Z.ai Quota";
+
+    return h_flex().id("zai-quota").size_full().justify_end().items_center().px(7).gap(7)
+      .when(floating, el => el.rounded(14).bg(t.popover + "f6").border_1().border_color(t.foreground + "30"))
+      .when(!floating, el => el.bg(t.chrome).border_t(1).border_color(t.border))
+      .child(div().id("quota-title").flex_none().font_semibold().text_size(11).text_color(message ? t.dim : t.foreground)
+        .tooltip(message || title).child("z.ai"))
+      .children(Object.keys(WINDOWS).map(period => quotaBar(t, period,
+        this.limits.find(limit => limit.period === period)?.remaining, message, (_event, cx) => this.refresh(cx))));
   }
 }
