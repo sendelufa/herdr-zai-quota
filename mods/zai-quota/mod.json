@@ -1,1 +1,13 @@
-{ "place": "none" }
+{
+  "place": "none",
+  "title": "Z.ai Quota",
+  "overlay": {
+    "kind": "window",
+    "width": 304,
+    "key": "zai-quota",
+    "keep": true
+  },
+  "palette": [
+    { "title": "Z.ai Quota", "command": "mod.open", "args": { "name": "zai-quota" } }
+  ]
+}
