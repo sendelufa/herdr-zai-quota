@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { loadApiKey } from "../mods/zai-quota/credentials.js";
+import { loadApiKey, readZshVariable } from "../mods/zai-quota/credentials.js";
 
 const run = promisify(execFile);
 
-function load({ settings = null, fileKey = null, auth = null, env = {} } = {}) {
+function load({ settings = null, fileKey = null, auth = null, env = {}, readZshEnv } = {}) {
   const files = {
     "/app/zai-quota.json": settings,
     "/app/zai-api-key": fileKey,
@@ -16,6 +19,7 @@ function load({ settings = null, fileKey = null, auth = null, env = {} } = {}) {
     appDir: "/app",
     userDir: "/home",
     readTextFile: async path => files[path],
+    readZshEnv,
     readEnv: async name => {
       try {
         return (await run("printenv", [name], { env })).stdout;
@@ -51,4 +55,30 @@ test("retains key file and OpenCode fallback without an environment selection", 
   const auth = '{"zai":{"type":"api","key":"synthetic-opencode-key"}}';
   assert.deepEqual(await load({ fileKey: "synthetic-file-key\n", auth }), { key: "synthetic-file-key" });
   assert.deepEqual(await load({ auth }), { key: "synthetic-opencode-key" });
+});
+
+test("reads the selected variable from zsh when configured", async () => {
+  assert.deepEqual(await load({
+    settings: '{"apiKeyEnv":"Z_AI_API_KEY","apiKeyShell":"zsh"}',
+    env: { Z_AI_API_KEY: "synthetic-inherited-key" },
+    readZshEnv: async name => name === "Z_AI_API_KEY" ? "synthetic-zsh-key\n" : null,
+  }), { key: "synthetic-zsh-key" });
+});
+
+test("reads a real interactive .zshrc variable without including startup output", async t => {
+  try {
+    await run("zsh", ["--version"]);
+  } catch (error) {
+    if (error.code === "ENOENT") return t.skip("zsh is not installed");
+    throw error;
+  }
+  const dotDir = await mkdtemp(join(tmpdir(), "zai-zsh-test-"));
+  t.after(() => rm(dotDir, { recursive: true, force: true }));
+  await writeFile(join(dotDir, ".zshrc"), 'print -r -- startup-message\nZ_AI_API_KEY="synthetic-zsh-key"\n');
+  const execute = async (command, args) => {
+    const result = await run(command, args, { env: { ...process.env, ZDOTDIR: dotDir } });
+    return { code: 0, stdout: result.stdout };
+  };
+  assert.equal(await readZshVariable(execute, "Z_AI_API_KEY"), "synthetic-zsh-key");
+  assert.equal(await readZshVariable(execute, "ZAI_QUOTA_TEST_UNSET"), null);
 });

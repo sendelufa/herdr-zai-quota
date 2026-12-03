@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { appHome, checking, exec, home, notify, props, readTextFile, theme, window } from "herdr";
-import { loadApiKey } from "./credentials.js";
+import { loadApiKey, readZshVariable } from "./credentials.js";
 import { getQuotaAlerts, parseQuota, quotaSeverity } from "./quota.js";
 
 const QUOTA_URL = "https://api.z.ai/api/monitor/usage/quota/limit";
@@ -62,6 +62,7 @@ export default class ZaiQuota extends View {
   init(_props, cx) {
     this.limits = [];
     this.pending = false;
+    this.shellKey = null;
     this.message = "Loading quota";
     if (checking()) return;
 
@@ -69,12 +70,23 @@ export default class ZaiQuota extends View {
     cx.timer.every(REFRESH_MS, timerCx => this.refresh(timerCx));
   }
 
-  refresh(cx) {
+  readZshEnv(name) {
+    if (this.shellKey?.name !== name) {
+      this.shellKey = { name, reading: readZshVariable(exec, name) };
+    }
+    return this.shellKey.reading;
+  }
+
+  refresh(cx, reloadKey = false) {
     if (this.pending) return;
+    if (reloadKey) this.shellKey = null;
     this.pending = true;
     cx.spawn(async taskCx => {
       try {
-        const { key, error } = await loadApiKey({ appDir: appHome(), userDir: home(), readTextFile, readEnv });
+        const { key, error } = await loadApiKey({
+          appDir: appHome(), userDir: home(), readTextFile, readEnv,
+          readZshEnv: name => this.readZshEnv(name),
+        });
         if (error) {
           this.limits = [];
           this.message = error;
@@ -111,6 +123,6 @@ export default class ZaiQuota extends View {
       .child(div().id("quota-title").flex_none().font_semibold().text_size(11).text_color(message ? t.dim : t.foreground)
         .tooltip(message || title).child("z.ai"))
       .children(Object.keys(WINDOWS).map(period => quotaBar(t, period,
-        this.limits.find(limit => limit.period === period)?.remaining, message, (_event, cx) => this.refresh(cx))));
+        this.limits.find(limit => limit.period === period)?.remaining, message, (_event, cx) => this.refresh(cx, true))));
   }
 }
