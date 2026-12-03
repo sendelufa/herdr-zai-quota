@@ -3,8 +3,8 @@
   "title": "Z.ai Quota",
   "overlay": {
     "kind": "window",
-    "width": 144,
-    "height": 28,
+    "width": 134,
+    "height": 29,
     "frame": "none",
     "key": "zai-quota",
     "keep": true

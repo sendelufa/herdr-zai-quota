@@ -1,12 +1,12 @@
-import { View, div } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { View, div, image } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, exec, home, notify, props, readTextFile, theme, window } from "herdr";
 import { loadApiKey, readZshVariable } from "./credentials.js";
 import { getQuotaAlerts, parseQuota, quotaSeverity } from "./quota.js";
 
 const QUOTA_URL = "https://api.z.ai/api/monitor/usage/quota/limit";
 const REFRESH_MS = 60_000;
-const BAR_WIDTH = 46;
+const BAR_WIDTH = 43;
 const WINDOWS = { "5h": "5-hour", "7d": "Weekly" };
 
 async function readEnv(name) {
@@ -47,15 +47,16 @@ function quotaBar(t, period, remaining, message, refresh) {
   const detail = remaining === undefined ? "Quota unavailable" : `${value} left`;
   const tooltip = `${WINDOWS[period]}: ${detail}. ${message || "Click to refresh."}`;
 
-  return h_flex().id(`quota-${period}`).relative().w(BAR_WIDTH).h(18).flex_none()
-    .justify_center().items_center().rounded(9).overflow_hidden()
-    .bg(t.foreground + "10").border_1().border_color(severity ? color + "80" : t.foreground + "22")
+  return v_flex().id(`quota-${period}`).w(BAR_WIDTH).h(21).flex_none()
+    .justify_center().items_center().gap(2)
     .cursor_pointer().tooltip(tooltip)
     .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
     .on_click(refresh)
-    .when(remaining > 0, bar => bar.child(div().absolute().left(0).top(0).h_full()
-      .w((BAR_WIDTH - 2) * remaining / 100).rounded(8).bg(color + "72")))
-    .child(div().relative().text_size(10.5).font_semibold().text_color(stale ? t.muted : t.foreground).child(value));
+    .child(div().text_size(11).font_semibold().text_color(stale ? t.muted : severity ? color : t.foreground)
+      .child(value))
+    .child(div().w_full().h(2).rounded(1).bg(t.foreground + "18")
+      .when(remaining > 0, track => track.child(div().h_full()
+        .w(BAR_WIDTH * remaining / 100).rounded(1).bg(color))));
 }
 
 export default class ZaiQuota extends View {
@@ -118,10 +119,11 @@ export default class ZaiQuota extends View {
     const title = floating ? "Z.ai Quota. Drag to move." : "Z.ai Quota";
 
     return h_flex().id("zai-quota").size_full().justify_end().items_center().px(7).gap(7)
-      .when(floating, el => el.rounded(14).bg(t.popover + "f6").border_1().border_color(t.foreground + "30"))
+      .when(floating, el => el.rounded(9).bg(t.popover).border_1().border_color(t.border))
       .when(!floating, el => el.bg(t.chrome).border_t(1).border_color(t.border))
-      .child(div().id("quota-title").flex_none().font_semibold().text_size(11).text_color(message ? t.dim : t.foreground)
-        .tooltip(message || title).child("z.ai"))
+      .child(h_flex().id("quota-title").size(18).flex_none().items_center().justify_center()
+        .rounded(4).bg("#252931").tooltip(message || title)
+        .child(image("mods/zai-quota/invite_logo.webp").size(13)))
       .children(Object.keys(WINDOWS).map(period => quotaBar(t, period,
         this.limits.find(limit => limit.period === period)?.remaining, message, (_event, cx) => this.refresh(cx, true))));
   }
