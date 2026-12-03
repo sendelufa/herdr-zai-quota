@@ -18,3 +18,13 @@ export function parseQuota(payload) {
     return [{ period, remaining: Math.round(100 - used) }];
   });
 }
+
+export function quotaSeverity(remaining) {
+  if (remaining === 0) return 3;
+  if (remaining <= 5) return 2;
+  return remaining <= 20 ? 1 : 0;
+}
+
+export function getQuotaAlerts(limits, previous) {
+  return limits.filter(({ period, remaining }) => quotaSeverity(remaining) > (previous[period] ?? 0));
+}
