@@ -20,7 +20,7 @@ def install_file(path, content):
 
 
 def main():
-    for name in ("credentials.js", "main.js", "quota.js", "mod.json", "invite_logo.webp"):
+    for name in ("credentials.js", "diagnostics.js", "main.js", "quota.js", "mod.json", "invite_logo.webp"):
         relative = Path("mods/zai-quota") / name
         install_file(APP_HOME / relative, (SOURCE / relative).read_bytes())
 

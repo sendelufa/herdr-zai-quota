@@ -29,9 +29,15 @@ export async function loadApiKey({ appDir, userDir, readTextFile, readEnv, readZ
     try {
       const readVariable = shell ? readZshEnv : readEnv;
       const key = (await readVariable(name))?.trim();
-      return key ? { key } : { error: `${name} is not set in ${location}` };
+      return key ? { key } : {
+        error: `${name} is not set in ${location}`,
+        diagnostic: `Configured API key variable is not set in ${location}`,
+      };
     } catch {
-      return { error: `Could not read ${name} from ${location}` };
+      return {
+        error: `Could not read ${name} from ${location}`,
+        diagnostic: `Could not read the configured API key variable from ${location}`,
+      };
     }
   }
 

@@ -1,11 +1,13 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, checking, exec, home, notify, props, readTextFile, theme, window } from "herdr";
+import { appHome, checking, closeOverlay, exec, home, notify, openOverlay, props, readTextFile, setShared, shared, theme, window } from "herdr";
 import { loadApiKey, readZshVariable } from "./credentials.js";
-import { getQuotaAlerts, parseQuota, quotaSeverity } from "./quota.js";
+import { appendDiagnostic, formatDiagnostic, requestQuota } from "./diagnostics.js";
+import { getQuotaAlerts, quotaSeverity } from "./quota.js";
 
 const QUOTA_URL = "https://api.z.ai/api/monitor/usage/quota/limit";
 const REFRESH_MS = 60_000;
+const LOG_KEY = "zai-quota.diagnostics";
 const BAR_WIDTH = 43;
 const WINDOWS = { "5h": "5-hour", "7d": "Weekly" };
 
@@ -45,7 +47,7 @@ function quotaBar(t, period, remaining, message, refresh) {
   const color = stale ? t.dim : [t.accent, t.ansi3, t.ansi1, t.ansi1][severity];
   const value = remaining === undefined ? "—" : `${remaining}%`;
   const detail = remaining === undefined ? "Quota unavailable" : `${value} left`;
-  const tooltip = `${WINDOWS[period]}: ${detail}. ${message || "Click to refresh."}`;
+  const tooltip = `${WINDOWS[period]}: ${detail}. ${message || "Click to refresh."} Triple-click for diagnostics.`;
 
   return v_flex().id(`quota-${period}`).w(BAR_WIDTH).h(21).flex_none()
     .justify_center().items_center().gap(2)
@@ -59,14 +61,22 @@ function quotaBar(t, period, remaining, message, refresh) {
         .w(BAR_WIDTH * remaining / 100).rounded(1).bg(color))));
 }
 
+function readDiagnosticLog() {
+  const log = shared(LOG_KEY);
+  return Array.isArray(log) ? log : null;
+}
+
 export default class ZaiQuota extends View {
   init(_props, cx) {
+    this.copied = false;
+    if (props()?.diagnostics) return;
     this.limits = [];
     this.pending = false;
     this.shellKey = null;
-    this.message = "Loading quota";
+    this.message = "";
     if (checking()) return;
 
+    this.log = readDiagnosticLog() ?? [];
     this.refresh(cx);
     cx.timer.every(REFRESH_MS, timerCx => this.refresh(timerCx));
   }
@@ -78,33 +88,46 @@ export default class ZaiQuota extends View {
     return this.shellKey.reading;
   }
 
+  addDiagnostic(level, message) {
+    this.log = appendDiagnostic(readDiagnosticLog() ?? this.log, level, message, new Date().toISOString());
+    setShared(LOG_KEY, this.log);
+  }
+
   refresh(cx, reloadKey = false) {
     if (this.pending) return;
     if (reloadKey) this.shellKey = null;
     this.pending = true;
     cx.spawn(async taskCx => {
       try {
-        const { key, error } = await loadApiKey({
+        const credentials = await loadApiKey({
           appDir: appHome(), userDir: home(), readTextFile, readEnv,
           readZshEnv: name => this.readZshEnv(name),
-        });
-        if (error) {
+        }).catch(() => ({ error: "Could not read local credential files" }));
+        if (credentials.error) {
           this.limits = [];
-          this.message = error;
+          this.message = credentials.error;
+          this.addDiagnostic("Error", credentials.diagnostic ?? this.message);
           return;
         }
 
-        const response = await fetch(QUOTA_URL, { headers: { Authorization: `Bearer ${key}` } });
-        if (!response.ok) {
-          this.message = `Z.ai quota unavailable (HTTP ${response.status})`;
+        const result = await requestQuota(() => fetch(QUOTA_URL, { headers: { Authorization: `Bearer ${credentials.key}` } }));
+        if (result.error) {
+          this.message = result.error;
+          this.addDiagnostic("Error", this.message);
           return;
         }
 
-        this.limits = parseQuota(await response.json());
-        this.message = this.limits.length ? "" : "Z.ai returned no Coding Plan quota windows";
+        this.limits = result.limits;
+        this.message = "";
+        if (this.limits.length === 1) {
+          this.addDiagnostic("Warning", `Z.ai returned only the ${this.limits[0].period} quota`);
+        } else {
+          this.addDiagnostic("OK", "Both quota windows refreshed");
+        }
         notifyQuota(this.limits);
       } catch {
         this.message = "Could not refresh Z.ai quota";
+        this.addDiagnostic("Error", this.message);
       } finally {
         this.pending = false;
         taskCx.notify();
@@ -112,19 +135,58 @@ export default class ZaiQuota extends View {
     });
   }
 
+  click(event, cx, refresh) {
+    if (event.click_count === 3) {
+      const entries = this.log ?? [];
+      openOverlay({ mod: "zai-quota", kind: "dialog", width: 460, height: Math.min(280, 100 + 34 * entries.length),
+        props: { diagnostics: true, entries } });
+    } else if (refresh && event.click_count === 1) {
+      this.refresh(cx, true);
+    }
+  }
+
+  renderDiagnostics(t, { entries, overlay }) {
+    const button = (id, label, action) => div().id(id).px(9).py(5).rounded(5)
+      .text_size(12).text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
+      .on_click(action).child(label);
+    return v_flex().size_full().p(14).gap(10).text_color(t.foreground)
+      .child(h_flex().items_center().justify_between()
+        .child(div().text_size(14).font_semibold().child("Z.ai Quota diagnostics"))
+        .child(button("quota-log-close", "Close", () => closeOverlay(overlay))))
+      .child(v_flex().id("quota-log-entries").flex_1().min_h(0).gap(6).overflow_y_scrollbar()
+        .children(entries.map(entry => div().flex_none().text_size(12)
+          .text_color(entry.level === "Error" ? t.ansi1 : entry.level === "Warning" ? t.ansi3 : t.muted)
+          .child(formatDiagnostic(entry))))
+        .when(!entries.length, el => el.child(div().text_size(12).text_color(t.muted).child("No refresh results yet."))))
+      .when(Boolean(entries.length), el => el.child(h_flex().justify_end()
+        .child(button("quota-log-copy", this.copied ? "Copied" : "Copy log", (_event, cx) => {
+          cx.write_to_clipboard(entries.map(formatDiagnostic).join("\n"));
+          this.copied = true;
+          cx.notify();
+        }))));
+  }
+
   render() {
     const t = theme();
-    const floating = Boolean(props()?.overlay);
+    const currentProps = props();
+    if (currentProps?.diagnostics) return this.renderDiagnostics(t, currentProps);
+    const floating = Boolean(currentProps?.overlay);
     const message = this.message && this.limits.length ? `${this.message}. Showing the last reading.` : this.message;
     const title = floating ? "Z.ai Quota. Drag to move." : "Z.ai Quota";
+    const issueColor = this.message ? t.ansi1 : this.limits.length === 1 ? t.ansi3 : null;
+    const hint = message || (this.pending && !this.limits.length ? "Loading quota." : title);
 
     return h_flex().id("zai-quota").size_full().justify_end().items_center().px(7).gap(7)
       .when(floating, el => el.rounded(9).bg(t.popover).border_1().border_color(t.border))
       .when(!floating, el => el.bg(t.chrome).border_t(1).border_color(t.border))
-      .child(h_flex().id("quota-title").size(18).flex_none().items_center().justify_center()
-        .rounded(4).bg("#252931").tooltip(message || title)
-        .child(image("mods/zai-quota/invite_logo.webp").size(13)))
+      .child(h_flex().id("quota-title").relative().size(18).flex_none().items_center().justify_center()
+        .rounded(4).bg("#252931").tooltip(`${hint} Triple-click for diagnostics.`)
+        .on_click((event, cx) => this.click(event, cx, false))
+        .child(image("mods/zai-quota/invite_logo.webp").size(13))
+        .when(Boolean(issueColor), el => el.child(h_flex().absolute().top(-3).right(-4).size(10)
+          .items_center().justify_center().rounded(5).bg(t.popover).text_size(9).font_semibold()
+          .text_color(issueColor).child("!"))))
       .children(Object.keys(WINDOWS).map(period => quotaBar(t, period,
-        this.limits.find(limit => limit.period === period)?.remaining, message, (_event, cx) => this.refresh(cx, true))));
+        this.limits.find(limit => limit.period === period)?.remaining, message, (event, cx) => this.click(event, cx, true))));
   }
 }

@@ -43,6 +43,7 @@ test("reports an unset selected variable instead of using another account", asyn
   const result = await load({ settings: '{"apiKeyEnv":"WORK_ZAI_TOKEN"}', fileKey: "synthetic-file-key" });
   assert.equal(result.key, undefined);
   assert.match(result.error, /WORK_ZAI_TOKEN.*not set/);
+  assert.equal(result.diagnostic, "Configured API key variable is not set in Herdr’s environment");
 });
 
 test("rejects option-like variable names", async () => {
