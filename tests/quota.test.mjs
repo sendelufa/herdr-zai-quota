@@ -51,7 +51,9 @@ test("shows the countdown below 20% or on hover, with the reset in local time", 
   for (const remaining of [0, 5, 19, 20, 72, 100]) {
     for (const hovered of [false, true]) {
       const info = resetInfo({ remaining, resetAt }, hovered, now);
-      assert.equal(info.countdown, remaining < 20 || hovered ? "2h 15m" : "");
+      assert.equal(info.visible, remaining < 20 || hovered);
+      // Leaving the bar fades the existing label out, so keep its text.
+      assert.equal(info.countdown, "2h 15m");
       assert.equal(info.local, "15.12.2026 00:05");
     }
   }
@@ -67,8 +69,10 @@ test("formats days, minutes and the last minute, hiding unavailable and expired 
   assert.equal(label(59999), "<1m");
   assert.equal(label(0), "");
   assert.equal(label(-1), "");
-  assert.deepEqual(resetInfo(undefined, true, now), { countdown: "", local: "" });
-  assert.deepEqual(resetInfo({ remaining: 0 }, false, now), { countdown: "", local: "" });
+  const hidden = { countdown: "", local: "", visible: false };
+  assert.deepEqual(resetInfo(undefined, true, now), hidden);
+  assert.deepEqual(resetInfo({ remaining: 0 }, false, now), hidden);
+  assert.deepEqual(resetInfo({ remaining: 0, resetAt: now }, true, now), hidden);
 });
 
 test("warns at 20%, marks 5% as critical and distinguishes exhaustion", () => {

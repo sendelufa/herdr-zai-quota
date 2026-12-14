@@ -34,13 +34,14 @@ function duration(ms) {
 }
 
 export function resetInfo(limit, hovered, now) {
-  if (!(limit?.resetAt > now)) return { local: "", countdown: "" };
+  if (!(limit?.resetAt > now)) return { local: "", countdown: "", visible: false };
   const date = new Date(limit.resetAt);
   const pad = n => String(n).padStart(2, "0");
   const day = `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()}`;
   return {
     local: `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}`,
-    countdown: hovered || limit.remaining < 20 ? duration(limit.resetAt - now) : "",
+    countdown: duration(limit.resetAt - now),
+    visible: hovered || limit.remaining < 20,
   };
 }
 

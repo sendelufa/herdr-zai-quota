@@ -10,6 +10,7 @@ const REFRESH_MS = 60_000;
 const TIMEOUT_MS = 30_000;
 const LOG_KEY = "zai-quota.diagnostics";
 const BAR_WIDTH = 43;
+const REVEAL = { duration: 160, easing: "ease-out" };
 const WINDOWS = { "5h": "5-hour", "7d": "Weekly" };
 
 async function readEnv(name) {
@@ -42,7 +43,7 @@ function notifyQuota(limits) {
   }
 }
 
-function quotaBar(t, { period, remaining, local, countdown }, showTimes, message, refresh, hover) {
+function quotaBar(t, { period, remaining, local, countdown, visible }, showTimes, message, refresh, hover) {
   const stale = Boolean(message);
   const severity = remaining === undefined || stale ? 0 : quotaSeverity(remaining);
   const color = stale ? t.dim : [t.accent, t.ansi3, t.ansi1, t.ansi1][severity];
@@ -51,20 +52,23 @@ function quotaBar(t, { period, remaining, local, countdown }, showTimes, message
   const reset = local ? ` Resets ${local} (local time).` : "";
   const tooltip = `${WINDOWS[period]}: ${detail}.${reset} ${message || "Click to refresh."} Triple-click for diagnostics.`;
 
-  return v_flex().id(`quota-${period}`).w(BAR_WIDTH).h(27).flex_none()
-    .justify_center().items_center().gap(showTimes ? 1 : 2)
+  // Keep the pointer target stationary while the contents slide up or down.
+  return div().id(`quota-${period}`).relative().w(BAR_WIDTH).h(27).flex_none().overflow_hidden()
     .cursor_pointer().tooltip(tooltip)
     .on_hover(hover)
     .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
     .on_click(refresh)
-    .child(div().text_size(11).font_semibold().when(showTimes, el => el.line_height("11px"))
-      .text_color(stale ? t.muted : severity ? color : t.foreground)
-      .child(value))
-    .child(div().w_full().h(2).rounded(1).bg(t.foreground + "18")
-      .when(remaining > 0, track => track.child(div().h_full()
-        .w(BAR_WIDTH * remaining / 100).rounded(1).bg(color))))
-    .when(showTimes, bar => bar.child(div().h(10).line_height("10px").text_size(9).text_color(t.muted)
-      .child(countdown)));
+    .child(v_flex().id(`quota-content-${period}`).absolute().left(0).w_full().items_center().gap(1)
+      .top(showTimes ? 1.5 : 6.5).transition("top", REVEAL)
+      .child(div().text_size(11).line_height("11px").font_semibold()
+        .text_color(stale ? t.muted : severity ? color : t.foreground)
+        .child(value))
+      .child(div().w_full().h(2).rounded(1).bg(t.foreground + "18")
+        .child(div().id(`quota-fill-${period}`).h_full().rounded(1).bg(color)
+          .w(BAR_WIDTH * (remaining ?? 0) / 100).transition("width", { duration: 240, easing: "ease-out" })))
+      .child(div().id(`quota-time-${period}`).text_size(8).line_height("9px").text_color(t.muted)
+        .opacity(visible ? 1 : 0).transition("opacity", REVEAL)
+        .child(countdown)));
 }
 
 function readDiagnosticLog() {
@@ -212,7 +216,7 @@ export default class ZaiQuota extends View {
       const limit = this.limits.find(item => item.period === period);
       return { period, remaining: limit?.remaining, ...resetInfo(limit, this.hovered === period, now) };
     });
-    const showTimes = bars.some(bar => bar.countdown);
+    const showTimes = bars.some(bar => bar.visible);
 
     return h_flex().id("zai-quota").size_full().justify_end().items_center().px(7).gap(7)
       .when(floating, el => el.rounded(9).bg(t.popover).border_1().border_color(t.border))
