@@ -7,6 +7,7 @@ import { getQuotaAlerts, quotaSeverity } from "./quota.js";
 
 const QUOTA_URL = "https://api.z.ai/api/monitor/usage/quota/limit";
 const REFRESH_MS = 60_000;
+const TIMEOUT_MS = 30_000;
 const LOG_KEY = "zai-quota.diagnostics";
 const BAR_WIDTH = 43;
 const WINDOWS = { "5h": "5-hour", "7d": "Weekly" };
@@ -71,7 +72,7 @@ export default class ZaiQuota extends View {
     this.copied = false;
     if (props()?.diagnostics) return;
     this.limits = [];
-    this.pending = false;
+    this.pending = null;
     this.shellKey = null;
     this.message = "";
     if (checking()) return;
@@ -81,11 +82,12 @@ export default class ZaiQuota extends View {
     cx.timer.every(REFRESH_MS, timerCx => this.refresh(timerCx));
   }
 
-  readZshEnv(name) {
-    if (this.shellKey?.name !== name) {
-      this.shellKey = { name, reading: readZshVariable(exec, name) };
-    }
-    return this.shellKey.reading;
+  async readZshEnv(name, attempt) {
+    if (this.pending !== attempt) return null;
+    if (this.shellKey?.name === name) return this.shellKey.key;
+    const key = await readZshVariable(exec, name);
+    if (key && this.pending === attempt) this.shellKey = { name, key };
+    return key;
   }
 
   addDiagnostic(level, message) {
@@ -93,16 +95,34 @@ export default class ZaiQuota extends View {
     setShared(LOG_KEY, this.log);
   }
 
+  expire(cx, attempt) {
+    if (this.pending !== attempt) return;
+    this.pending = null;
+    attempt.task.cancel();
+    this.message = attempt.requesting
+      ? "Request to api.z.ai timed out. Retrying automatically."
+      : "Reading Z.ai credentials timed out. Retrying automatically.";
+    this.addDiagnostic("Error", this.message);
+    cx.notify();
+  }
+
   refresh(cx, reloadKey = false) {
-    if (this.pending) return;
+    // On wake, the periodic tick can run before the overdue timeout.
+    if (this.pending) {
+      if (Date.now() < this.pending.deadline) return;
+      this.expire(cx, this.pending);
+    }
     if (reloadKey) this.shellKey = null;
-    this.pending = true;
-    cx.spawn(async taskCx => {
+    const attempt = { deadline: Date.now() + TIMEOUT_MS, requesting: false };
+    this.pending = attempt;
+    const timeout = cx.timer.after(TIMEOUT_MS, timerCx => this.expire(timerCx, attempt));
+    attempt.task = cx.spawn(async taskCx => {
       try {
         const credentials = await loadApiKey({
           appDir: appHome(), userDir: home(), readTextFile, readEnv,
-          readZshEnv: name => this.readZshEnv(name),
+          readZshEnv: name => this.readZshEnv(name, attempt),
         }).catch(() => ({ error: "Could not read local credential files" }));
+        if (this.pending !== attempt) return;
         if (credentials.error) {
           this.limits = [];
           this.message = credentials.error;
@@ -110,7 +130,9 @@ export default class ZaiQuota extends View {
           return;
         }
 
+        attempt.requesting = true;
         const result = await requestQuota(() => fetch(QUOTA_URL, { headers: { Authorization: `Bearer ${credentials.key}` } }));
+        if (this.pending !== attempt) return;
         if (result.error) {
           this.message = result.error;
           this.addDiagnostic("Error", this.message);
@@ -126,11 +148,15 @@ export default class ZaiQuota extends View {
         }
         notifyQuota(this.limits);
       } catch {
+        if (this.pending !== attempt) return;
         this.message = "Could not refresh Z.ai quota";
         this.addDiagnostic("Error", this.message);
       } finally {
-        this.pending = false;
-        taskCx.notify();
+        if (this.pending === attempt) {
+          this.pending = null;
+          timeout.cancel();
+          taskCx.notify();
+        }
       }
     });
   }
