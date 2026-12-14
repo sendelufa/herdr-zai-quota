@@ -7,10 +7,12 @@ const modules = {
   "gpui-kit": "export class View {} export let div, image;",
   "gpui-base": "export let h_flex, v_flex;",
   herdr: `
-    export let closeOverlay, openOverlay, theme, window;
+    export let closeOverlay, theme, window;
+    export const openOverlay = spec => globalThis.dialog = spec;
     export const props = () => ({}), checking = () => false, notify = () => {};
     export const appHome = () => "/app", home = () => "/home";
-    export const shared = () => null, setShared = () => {};
+    export const shared = key => globalThis.state.get(key);
+    export const setShared = (key, value) => globalThis.state.set(key, value);
     export const readTextFile = path => globalThis.readFile(path);
     export const exec = () => globalThis.runShell();
   `,
@@ -31,6 +33,8 @@ const success = percentage => ({ ok: true, json: async () => ({ data: { limits: 
 ] } }) });
 
 function start(t, request, shell) {
+  globalThis.state = new Map();
+  globalThis.dialog = null;
   globalThis.readFile = async path => path.endsWith(".json")
     ? shell ? '{"apiKeyEnv":"TEST_KEY","apiKeyShell":"zsh"}' : null
     : "test-key";
@@ -60,6 +64,27 @@ function start(t, request, shell) {
   widget.init({}, cx);
   return { widget, cx };
 }
+
+test("Z toggles the saved timer preference, triple-click preserves it and bars only refresh", async t => {
+  const { widget, cx } = start(t, () => success(10));
+  await settle();
+  const logo = count => widget.click({ click_count: count }, cx, false);
+  const pinned = () => globalThis.state.get("zai-quota.pinTimers");
+  logo(1);
+  assert.equal(pinned(), true);
+  for (const count of [1, 2, 3]) logo(count);
+  assert.equal(globalThis.dialog.props.diagnostics, true);
+  assert.equal(pinned(), true);
+  assert.equal(fetch.mock.callCount(), 1);
+  widget.click({ click_count: 1 }, cx, true);
+  await settle();
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(pinned(), true);
+  logo(1);
+  assert.equal(pinned(), false);
+  for (const count of [1, 2, 3]) logo(count);
+  assert.equal(pinned(), false);
+});
 
 test("a hung request cannot block later polls or overwrite a newer reading", async t => {
   const slow = Promise.withResolvers();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { getQuotaAlerts, parseQuota, quotaSeverity, resetInfo } from "../mods/zai-quota/quota.js";
+import { getQuotaAlerts, parseQuota, quotaSeverity, resetInfo, showCountdowns } from "../mods/zai-quota/quota.js";
 
 test("maps the weekly and five-hour windows by period and accepts credit and token plans", () => {
   const data = { code: 200, success: true, data: { limits: [
@@ -45,23 +45,30 @@ test("keeps each reset with its own quota and ignores invalid timestamps", () =>
   }
 });
 
-test("shows the countdown below 20% or on hover, with the reset in local time", () => {
+test("either low quota, hover or pin reveals both timers, with a strict 20% threshold", () => {
+  const now = Date.now();
+  for (const [left, right] of [[0, 100], [19, 80], [80, 19], [20, 20], [80, 40]]) {
+    const limits = [left, right].map(remaining => ({ remaining, resetAt: now + 60000 }));
+    assert.equal(showCountdowns(limits, false, false, now), Math.min(left, right) < 20);
+    assert.equal(showCountdowns(limits, true, false, now), true);
+    assert.equal(showCountdowns(limits, false, true, now), true);
+  }
+  assert.equal(showCountdowns([{ remaining: 0 }, { remaining: 90, resetAt: now + 1 }], false, false, now), true);
+  assert.equal(showCountdowns([{ remaining: 0, resetAt: now }], true, true, now), false);
+  assert.equal(showCountdowns([], true, true, now), false);
+});
+
+test("keeps the countdown text for fade-out and the reset in local time", () => {
   const resetAt = new Date(2026, 11, 15, 0, 5).getTime();
   const now = resetAt - 135 * 60000;
-  for (const remaining of [0, 5, 19, 20, 72, 100]) {
-    for (const hovered of [false, true]) {
-      const info = resetInfo({ remaining, resetAt }, hovered, now);
-      assert.equal(info.visible, remaining < 20 || hovered);
-      // Leaving the bar fades the existing label out, so keep its text.
-      assert.equal(info.countdown, "2h 15m");
-      assert.equal(info.local, "15.12.2026 00:05");
-    }
-  }
+  const info = resetInfo({ resetAt }, now);
+  assert.equal(info.countdown, "2h 15m");
+  assert.equal(info.local, "15.12.2026 00:05");
 });
 
 test("formats days, minutes and the last minute, hiding unavailable and expired resets", () => {
   const now = Date.now();
-  const label = ms => resetInfo({ remaining: 0, resetAt: now + ms }, false, now).countdown;
+  const label = ms => resetInfo({ resetAt: now + ms }, now).countdown;
   assert.equal(label(91 * 3600000), "3d 19h");
   assert.equal(label(24 * 3600000), "1d");
   assert.equal(label(3600000), "1h");
@@ -69,10 +76,10 @@ test("formats days, minutes and the last minute, hiding unavailable and expired 
   assert.equal(label(59999), "<1m");
   assert.equal(label(0), "");
   assert.equal(label(-1), "");
-  const hidden = { countdown: "", local: "", visible: false };
-  assert.deepEqual(resetInfo(undefined, true, now), hidden);
-  assert.deepEqual(resetInfo({ remaining: 0 }, false, now), hidden);
-  assert.deepEqual(resetInfo({ remaining: 0, resetAt: now }, true, now), hidden);
+  const hidden = { countdown: "", local: "" };
+  assert.deepEqual(resetInfo(undefined, now), hidden);
+  assert.deepEqual(resetInfo({ remaining: 0 }, now), hidden);
+  assert.deepEqual(resetInfo({ remaining: 0, resetAt: now }, now), hidden);
 });
 
 test("warns at 20%, marks 5% as critical and distinguishes exhaustion", () => {

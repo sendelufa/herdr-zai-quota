@@ -33,15 +33,19 @@ function duration(ms) {
   return `${Math.floor(hours / 24)}d` + (hours % 24 ? ` ${hours % 24}h` : "");
 }
 
-export function resetInfo(limit, hovered, now) {
-  if (!(limit?.resetAt > now)) return { local: "", countdown: "", visible: false };
+export function showCountdowns(limits, pinned, hovered, now) {
+  return (pinned || hovered || limits.some(limit => limit.remaining < 20))
+    && limits.some(limit => limit.resetAt > now);
+}
+
+export function resetInfo(limit, now) {
+  if (!(limit?.resetAt > now)) return { local: "", countdown: "" };
   const date = new Date(limit.resetAt);
   const pad = n => String(n).padStart(2, "0");
   const day = `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()}`;
   return {
     local: `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}`,
     countdown: duration(limit.resetAt - now),
-    visible: hovered || limit.remaining < 20,
   };
 }
 

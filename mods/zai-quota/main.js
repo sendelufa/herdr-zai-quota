@@ -3,12 +3,13 @@ import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, home, notify, openOverlay, props, readTextFile, setShared, shared, theme, window } from "herdr";
 import { loadApiKey, readZshVariable } from "./credentials.js";
 import { appendDiagnostic, formatDiagnostic, requestQuota } from "./diagnostics.js";
-import { getQuotaAlerts, quotaSeverity, resetInfo } from "./quota.js";
+import { getQuotaAlerts, quotaSeverity, resetInfo, showCountdowns } from "./quota.js";
 
 const QUOTA_URL = "https://api.z.ai/api/monitor/usage/quota/limit";
 const REFRESH_MS = 60_000;
 const TIMEOUT_MS = 30_000;
 const LOG_KEY = "zai-quota.diagnostics";
+const PIN_KEY = "zai-quota.pinTimers";
 const BAR_WIDTH = 43;
 const REVEAL = { duration: 160, easing: "ease-out" };
 const WINDOWS = { "5h": "5-hour", "7d": "Weekly" };
@@ -43,7 +44,7 @@ function notifyQuota(limits) {
   }
 }
 
-function quotaBar(t, { period, remaining, local, countdown, visible }, showTimes, message, refresh, hover) {
+function quotaBar(t, { period, remaining, local, countdown }, showTimes, message, refresh) {
   const stale = Boolean(message);
   const severity = remaining === undefined || stale ? 0 : quotaSeverity(remaining);
   const color = stale ? t.dim : [t.accent, t.ansi3, t.ansi1, t.ansi1][severity];
@@ -55,7 +56,6 @@ function quotaBar(t, { period, remaining, local, countdown, visible }, showTimes
   // Keep the pointer target stationary while the contents slide up or down.
   return div().id(`quota-${period}`).relative().w(BAR_WIDTH).h(27).flex_none().overflow_hidden()
     .cursor_pointer().tooltip(tooltip)
-    .on_hover(hover)
     .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
     .on_click(refresh)
     .child(v_flex().id(`quota-content-${period}`).absolute().left(0).w_full().items_center().gap(1)
@@ -67,7 +67,7 @@ function quotaBar(t, { period, remaining, local, countdown, visible }, showTimes
         .child(div().id(`quota-fill-${period}`).h_full().rounded(1).bg(color)
           .w(BAR_WIDTH * (remaining ?? 0) / 100).transition("width", { duration: 240, easing: "ease-out" })))
       .child(div().id(`quota-time-${period}`).text_size(8).line_height("9px").text_color(t.muted)
-        .opacity(visible ? 1 : 0).transition("opacity", REVEAL)
+        .opacity(showTimes ? 1 : 0).transition("opacity", REVEAL)
         .child(countdown)));
 }
 
@@ -81,7 +81,7 @@ export default class ZaiQuota extends View {
     this.copied = false;
     if (props()?.diagnostics) return;
     this.limits = [];
-    this.hovered = null;
+    this.hovered = false;
     this.pending = null;
     this.shellKey = null;
     this.message = "";
@@ -178,6 +178,9 @@ export default class ZaiQuota extends View {
         props: { diagnostics: true, entries } });
     } else if (refresh && event.click_count === 1) {
       this.refresh(cx, true);
+    } else if (!refresh && (event.click_count === 1 || event.click_count === 2)) {
+      // The second press restores the original mode before a diagnostics triple-click.
+      setShared(PIN_KEY, !shared(PIN_KEY));
     }
   }
 
@@ -211,29 +214,33 @@ export default class ZaiQuota extends View {
     const title = floating ? "Z.ai Quota. Drag to move." : "Z.ai Quota";
     const issueColor = this.message ? t.ansi1 : this.limits.length === 1 ? t.ansi3 : null;
     const hint = message || (this.pending && !this.limits.length ? "Loading quota." : title);
+    const pinned = shared(PIN_KEY) === true;
+    const action = pinned ? "Click to unpin timers." : "Click to pin both timers.";
     const now = Date.now();
     const bars = Object.keys(WINDOWS).map(period => {
       const limit = this.limits.find(item => item.period === period);
-      return { period, remaining: limit?.remaining, ...resetInfo(limit, this.hovered === period, now) };
+      return { period, remaining: limit?.remaining, ...resetInfo(limit, now) };
     });
-    const showTimes = bars.some(bar => bar.visible);
+    const showTimes = showCountdowns(this.limits, pinned, this.hovered, now);
 
     return h_flex().id("zai-quota").size_full().justify_end().items_center().px(7).gap(7)
       .when(floating, el => el.rounded(9).bg(t.popover).border_1().border_color(t.border))
       .when(!floating, el => el.bg(t.chrome).border_t(1).border_color(t.border))
       .child(h_flex().id("quota-title").relative().size(18).flex_none().items_center().justify_center()
-        .rounded(4).bg("#252931").tooltip(`${hint} Triple-click for diagnostics.`)
+        .rounded(4).bg("#252931").cursor_pointer()
+        .when(pinned, el => el.border_1().border_color(t.accent))
+        .tooltip(`${hint} ${action} Triple-click for diagnostics.`)
         .on_click((event, cx) => this.click(event, cx, false))
         .child(image("mods/zai-quota/invite_logo.webp").size(13))
         .when(Boolean(issueColor), el => el.child(h_flex().absolute().top(-3).right(-4).size(10)
           .items_center().justify_center().rounded(5).bg(t.popover).text_size(9).font_semibold()
           .text_color(issueColor).child("!"))))
-      .children(bars.map(bar => quotaBar(t, bar, showTimes, message,
-        (event, cx) => this.click(event, cx, true),
-        (hovered, cx) => {
-          if (!hovered && this.hovered !== bar.period) return;
-          this.hovered = hovered ? bar.period : null;
+      .child(h_flex().id("quota-bars").gap(7).flex_none()
+        .on_hover((hovered, cx) => {
+          this.hovered = hovered;
           cx.notify();
-        })));
+        })
+        .children(bars.map(bar => quotaBar(t, bar, showTimes, message,
+          (event, cx) => this.click(event, cx, true)))));
   }
 }
