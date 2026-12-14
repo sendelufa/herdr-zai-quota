@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { getQuotaAlerts, parseQuota, quotaSeverity } from "../mods/zai-quota/quota.js";
+import { getQuotaAlerts, parseQuota, quotaSeverity, resetInfo } from "../mods/zai-quota/quota.js";
 
 test("maps the weekly and five-hour windows by period and accepts credit and token plans", () => {
   const data = { code: 200, success: true, data: { limits: [
@@ -27,6 +27,48 @@ test("represents exhausted windows while ignoring absent percentages and unknown
 test("treats a failed API envelope and missing limits as unavailable", () => {
   assert.deepEqual(parseQuota({ code: 401, success: false }), []);
   assert.deepEqual(parseQuota({ code: 200, data: {} }), []);
+});
+
+test("keeps each reset with its own quota and ignores invalid timestamps", () => {
+  const reset = Date.UTC(2026, 11, 14, 14);
+  const data = { data: { limits: [
+    { type: "CREDIT_LIMIT", unit: 6, number: 1, percentage: 97, nextResetTime: reset + 86400000 },
+    { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 60, nextResetTime: reset },
+  ] } };
+  assert.deepEqual(parseQuota(data), [
+    { period: "5h", remaining: 40, resetAt: reset },
+    { period: "7d", remaining: 3, resetAt: reset + 86400000 },
+  ]);
+  for (const bad of [null, 0, -1, "bad", Infinity, 1e17]) {
+    data.data.limits[1].nextResetTime = bad;
+    assert.deepEqual(parseQuota(data)[0], { period: "5h", remaining: 40 });
+  }
+});
+
+test("shows the countdown below 20% or on hover, with the reset in local time", () => {
+  const resetAt = new Date(2026, 11, 15, 0, 5).getTime();
+  const now = resetAt - 135 * 60000;
+  for (const remaining of [0, 5, 19, 20, 72, 100]) {
+    for (const hovered of [false, true]) {
+      const info = resetInfo({ remaining, resetAt }, hovered, now);
+      assert.equal(info.countdown, remaining < 20 || hovered ? "2h 15m" : "");
+      assert.equal(info.local, "15.12.2026 00:05");
+    }
+  }
+});
+
+test("formats days, minutes and the last minute, hiding unavailable and expired resets", () => {
+  const now = Date.now();
+  const label = ms => resetInfo({ remaining: 0, resetAt: now + ms }, false, now).countdown;
+  assert.equal(label(91 * 3600000), "3d 19h");
+  assert.equal(label(24 * 3600000), "1d");
+  assert.equal(label(3600000), "1h");
+  assert.equal(label(60000), "1m");
+  assert.equal(label(59999), "<1m");
+  assert.equal(label(0), "");
+  assert.equal(label(-1), "");
+  assert.deepEqual(resetInfo(undefined, true, now), { countdown: "", local: "" });
+  assert.deepEqual(resetInfo({ remaining: 0 }, false, now), { countdown: "", local: "" });
 });
 
 test("warns at 20%, marks 5% as critical and distinguishes exhaustion", () => {

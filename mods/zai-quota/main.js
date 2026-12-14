@@ -3,7 +3,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, home, notify, openOverlay, props, readTextFile, setShared, shared, theme, window } from "herdr";
 import { loadApiKey, readZshVariable } from "./credentials.js";
 import { appendDiagnostic, formatDiagnostic, requestQuota } from "./diagnostics.js";
-import { getQuotaAlerts, quotaSeverity } from "./quota.js";
+import { getQuotaAlerts, quotaSeverity, resetInfo } from "./quota.js";
 
 const QUOTA_URL = "https://api.z.ai/api/monitor/usage/quota/limit";
 const REFRESH_MS = 60_000;
@@ -42,24 +42,29 @@ function notifyQuota(limits) {
   }
 }
 
-function quotaBar(t, period, remaining, message, refresh) {
+function quotaBar(t, { period, remaining, local, countdown }, showTimes, message, refresh, hover) {
   const stale = Boolean(message);
   const severity = remaining === undefined || stale ? 0 : quotaSeverity(remaining);
   const color = stale ? t.dim : [t.accent, t.ansi3, t.ansi1, t.ansi1][severity];
   const value = remaining === undefined ? "—" : `${remaining}%`;
   const detail = remaining === undefined ? "Quota unavailable" : `${value} left`;
-  const tooltip = `${WINDOWS[period]}: ${detail}. ${message || "Click to refresh."} Triple-click for diagnostics.`;
+  const reset = local ? ` Resets ${local} (local time).` : "";
+  const tooltip = `${WINDOWS[period]}: ${detail}.${reset} ${message || "Click to refresh."} Triple-click for diagnostics.`;
 
-  return v_flex().id(`quota-${period}`).w(BAR_WIDTH).h(21).flex_none()
-    .justify_center().items_center().gap(2)
+  return v_flex().id(`quota-${period}`).w(BAR_WIDTH).h(27).flex_none()
+    .justify_center().items_center().gap(showTimes ? 1 : 2)
     .cursor_pointer().tooltip(tooltip)
+    .on_hover(hover)
     .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
     .on_click(refresh)
-    .child(div().text_size(11).font_semibold().text_color(stale ? t.muted : severity ? color : t.foreground)
+    .child(div().text_size(11).font_semibold().when(showTimes, el => el.line_height("11px"))
+      .text_color(stale ? t.muted : severity ? color : t.foreground)
       .child(value))
     .child(div().w_full().h(2).rounded(1).bg(t.foreground + "18")
       .when(remaining > 0, track => track.child(div().h_full()
-        .w(BAR_WIDTH * remaining / 100).rounded(1).bg(color))));
+        .w(BAR_WIDTH * remaining / 100).rounded(1).bg(color))))
+    .when(showTimes, bar => bar.child(div().h(10).line_height("10px").text_size(9).text_color(t.muted)
+      .child(countdown)));
 }
 
 function readDiagnosticLog() {
@@ -72,6 +77,7 @@ export default class ZaiQuota extends View {
     this.copied = false;
     if (props()?.diagnostics) return;
     this.limits = [];
+    this.hovered = null;
     this.pending = null;
     this.shellKey = null;
     this.message = "";
@@ -201,6 +207,12 @@ export default class ZaiQuota extends View {
     const title = floating ? "Z.ai Quota. Drag to move." : "Z.ai Quota";
     const issueColor = this.message ? t.ansi1 : this.limits.length === 1 ? t.ansi3 : null;
     const hint = message || (this.pending && !this.limits.length ? "Loading quota." : title);
+    const now = Date.now();
+    const bars = Object.keys(WINDOWS).map(period => {
+      const limit = this.limits.find(item => item.period === period);
+      return { period, remaining: limit?.remaining, ...resetInfo(limit, this.hovered === period, now) };
+    });
+    const showTimes = bars.some(bar => bar.countdown);
 
     return h_flex().id("zai-quota").size_full().justify_end().items_center().px(7).gap(7)
       .when(floating, el => el.rounded(9).bg(t.popover).border_1().border_color(t.border))
@@ -212,7 +224,12 @@ export default class ZaiQuota extends View {
         .when(Boolean(issueColor), el => el.child(h_flex().absolute().top(-3).right(-4).size(10)
           .items_center().justify_center().rounded(5).bg(t.popover).text_size(9).font_semibold()
           .text_color(issueColor).child("!"))))
-      .children(Object.keys(WINDOWS).map(period => quotaBar(t, period,
-        this.limits.find(limit => limit.period === period)?.remaining, message, (event, cx) => this.click(event, cx, true))));
+      .children(bars.map(bar => quotaBar(t, bar, showTimes, message,
+        (event, cx) => this.click(event, cx, true),
+        (hovered, cx) => {
+          if (!hovered && this.hovered !== bar.period) return;
+          this.hovered = hovered ? bar.period : null;
+          cx.notify();
+        })));
   }
 }
